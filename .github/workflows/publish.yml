@@ -1,0 +1,39 @@
+name: Publish installer
+
+# Put Aqsat-Setup-X.Y.Z.exe in incoming/ (its fingerprint must already be in version.json):
+# this checks the fingerprint, puts the file on the Releases page, and removes it from incoming/.
+on:
+  push:
+    paths: ['incoming/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check fingerprints and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          shopt -s nullglob
+          files=(incoming/Aqsat-Setup-*.exe)
+          [ ${#files[@]} -eq 0 ] && { echo "nothing to publish"; exit 0; }
+          for f in "${files[@]}"; do
+            v=$(basename "$f" .exe); v=${v#Aqsat-Setup-}
+            want=$(jq -r --arg v "$v" '([.latest]+.versions)|map(select(.version==$v))[0].sha256' version.json)
+            got=$(sha256sum "$f" | cut -d' ' -f1)
+            echo "$v want=$want got=$got"
+            [ "$want" = "$got" ] || { echo "fingerprint mismatch for $f — not published"; exit 1; }
+            notes=$(jq -r --arg v "$v" '([.latest]+.versions)|map(select(.version==$v))[0].notes|map("- "+.)|join("\n")' version.json)
+            if gh release view "v$v" >/dev/null 2>&1; then gh release upload "v$v" "$f" --clobber
+            else gh release create "v$v" "$f" --title "دفتر الأقساط $v" --notes "$(printf 'البصمة (SHA-256): %s\n\n%s' "$got" "$notes")"; fi
+          done
+          git config user.name "github-actions"; git config user.email "github-actions@users.noreply.github.com"
+          git rm -q incoming/*.exe
+          git commit -m "published: ${files[*]}"
+          git push
